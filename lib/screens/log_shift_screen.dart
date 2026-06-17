@@ -15,152 +15,224 @@ class LogShiftScreen extends StatefulWidget {
 }
 
 class _LogShiftScreenState extends State<LogShiftScreen> {
-  final _formKey = GlobalKey<FormState>();
-  final _startOdoCtrl = TextEditingController();
-  final _endOdoCtrl = TextEditingController();
-  final _purposeCtrl = TextEditingController(text: 'Food Delivery Shift');
-  final _destCtrl = TextEditingController();
+  final _odoCtrl = TextEditingController();
+  bool _shiftActive = false;
+  bool _busy = false;
 
-  DateTime _date = DateTime.now();
-  TimeOfDay _startTime = TimeOfDay.now();
-  TimeOfDay _endTime = TimeOfDay.now();
-  int? _distance;
-  bool _saving = false;
+  // Persisted state for the in-progress shift
+  String _activeTripId = '';
+  String _activeDate = '';
+  String _activeStartTime = '';
+  int _activeStartOdo = 0;
 
   @override
   void initState() {
     super.initState();
-    _startOdoCtrl.addListener(_recalculate);
-    _endOdoCtrl.addListener(_recalculate);
-    _loadLastDestination();
-  }
-
-  Future<void> _loadLastDestination() async {
-    final last = await SettingsService.instance.getLastDestination();
-    if (mounted) setState(() => _destCtrl.text = last);
+    _loadState();
   }
 
   @override
   void dispose() {
-    _startOdoCtrl.dispose();
-    _endOdoCtrl.dispose();
-    _purposeCtrl.dispose();
-    _destCtrl.dispose();
+    _odoCtrl.dispose();
     super.dispose();
   }
 
-  void _recalculate() {
-    final start = int.tryParse(_startOdoCtrl.text.trim());
-    final end = int.tryParse(_endOdoCtrl.text.trim());
-    setState(() {
-      _distance = (start != null && end != null) ? end - start : null;
-    });
-  }
-
-  Future<void> _pickDate() async {
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: _date,
-      firstDate: DateTime(2020),
-      lastDate: DateTime.now(),
-    );
-    if (picked != null) setState(() => _date = picked);
-  }
-
-  Future<void> _pickTime(bool isStart) async {
-    final picked = await showTimePicker(
-      context: context,
-      initialTime: isStart ? _startTime : _endTime,
-    );
-    if (picked != null) {
-      setState(() {
-        if (isStart) {
-          _startTime = picked;
-        } else {
-          _endTime = picked;
-        }
-      });
+  Future<void> _loadState() async {
+    final tripId = await SettingsService.instance.getActiveTripId();
+    if (tripId != null && tripId.isNotEmpty) {
+      final date = await SettingsService.instance.getActiveDate() ?? '';
+      final startTime =
+          await SettingsService.instance.getActiveStartTime() ?? '';
+      final startOdo =
+          await SettingsService.instance.getActiveStartOdometer() ?? 0;
+      if (mounted) {
+        setState(() {
+          _shiftActive = true;
+          _activeTripId = tripId;
+          _activeDate = date;
+          _activeStartTime = startTime;
+          _activeStartOdo = startOdo;
+        });
+      }
     }
   }
 
-  Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
+  Future<void> _startShift() async {
+    final startOdo = int.tryParse(_odoCtrl.text.trim());
+    if (startOdo == null) {
+      _snack('Enter a valid odometer reading.', isError: true);
+      return;
+    }
 
-    if (_distance == null || _distance! <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('End odometer must be greater than start.'),
-          backgroundColor: Theme.of(context).colorScheme.error,
-        ),
+    setState(() => _busy = true);
+
+    final sheetId = await SettingsService.instance.getSpreadsheetId();
+    if (sheetId == null || sheetId.isEmpty) {
+      setState(() => _busy = false);
+      _snack('No spreadsheet ID — configure it in Settings.', isError: true);
+      return;
+    }
+    if (!SheetsService.instance.isSignedIn) {
+      setState(() => _busy = false);
+      _snack('Sign in to Google in Settings first.', isError: true);
+      return;
+    }
+
+    final tzOffset =
+        await SettingsService.instance.getTimezoneOffsetMinutes();
+    final nowLocal = _localNow(tzOffset);
+    final date = _isoDate(nowLocal);
+    final startTime = _hhmm(nowLocal);
+    final createdAt = _timestampWithOffset(tzOffset);
+    final tripId = const Uuid().v4();
+    final purpose = await SettingsService.instance.getPurpose();
+    final destination = await SettingsService.instance.getLastDestination();
+
+    final result = await SheetsService.instance.startShift(
+      tripId: tripId,
+      date: date,
+      startTime: startTime,
+      startOdometer: startOdo,
+      purpose: purpose,
+      destination: destination,
+      createdAt: createdAt,
+      spreadsheetId: sheetId,
+    );
+
+    if (!mounted) return;
+    setState(() => _busy = false);
+
+    if (result != SheetsResult.success) {
+      _snack(_sheetsError(result), isError: true);
+      return;
+    }
+
+    await SettingsService.instance.saveActiveShift(
+      tripId: tripId,
+      date: date,
+      startTime: startTime,
+      startOdometer: startOdo,
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _shiftActive = true;
+      _activeTripId = tripId;
+      _activeDate = date;
+      _activeStartTime = startTime;
+      _activeStartOdo = startOdo;
+      _odoCtrl.clear();
+    });
+
+    _snack('Shift started — $startTime, ${_fmtNum(startOdo)} km');
+  }
+
+  Future<void> _endShift() async {
+    final endOdo = int.tryParse(_odoCtrl.text.trim());
+    if (endOdo == null) {
+      _snack('Enter a valid odometer reading.', isError: true);
+      return;
+    }
+    if (endOdo <= _activeStartOdo) {
+      _snack(
+        'End odometer must be greater than start (${_fmtNum(_activeStartOdo)} km).',
+        isError: true,
       );
       return;
     }
 
-    setState(() => _saving = true);
+    setState(() => _busy = true);
+
+    final sheetId = await SettingsService.instance.getSpreadsheetId();
+    if (sheetId == null || sheetId.isEmpty) {
+      setState(() => _busy = false);
+      _snack('No spreadsheet ID — configure it in Settings.', isError: true);
+      return;
+    }
 
     final tzOffset =
         await SettingsService.instance.getTimezoneOffsetMinutes();
-    final now = _timestampWithOffset(tzOffset);
-    final destination = _destCtrl.text.trim();
-    await SettingsService.instance.setLastDestination(destination);
+    final nowLocal = _localNow(tzOffset);
+    final endTime = _hhmm(nowLocal);
+    final createdAt = _timestampWithOffset(tzOffset);
+    final distanceKms = endOdo - _activeStartOdo;
+
+    final result = await SheetsService.instance.endShift(
+      tripId: _activeTripId,
+      endTime: endTime,
+      endOdometer: endOdo,
+      distanceKms: distanceKms,
+      createdAt: createdAt,
+      spreadsheetId: sheetId,
+    );
+
+    if (!mounted) return;
+
+    if (result != SheetsResult.success) {
+      setState(() => _busy = false);
+      _snack(_sheetsError(result), isError: true);
+      return;
+    }
+
+    final purpose = await SettingsService.instance.getPurpose();
+    final destination = await SettingsService.instance.getLastDestination();
 
     final shift = ShiftEntry(
-      tripId: const Uuid().v4(),
-      date: _isoDate(_date),
-      startTime: _hhmm(_startTime),
-      endTime: _hhmm(_endTime),
-      startOdometer: int.parse(_startOdoCtrl.text.trim()),
-      endOdometer: int.parse(_endOdoCtrl.text.trim()),
-      distanceKms: _distance!,
-      purpose: _purposeCtrl.text.trim(),
+      tripId: _activeTripId,
+      date: _activeDate,
+      startTime: _activeStartTime,
+      endTime: endTime,
+      startOdometer: _activeStartOdo,
+      endOdometer: endOdo,
+      distanceKms: distanceKms,
+      purpose: purpose,
       destinationDescription: destination,
-      createdAt: now,
+      createdAt: createdAt,
     );
 
     await DatabaseHelper.instance.insertShift(shift);
+    await SettingsService.instance.clearActiveShift();
     dataRefreshNotifier.value++;
 
-    String sheetNote = '';
-    final sheetId = await SettingsService.instance.getSpreadsheetId();
-    if (sheetId != null && sheetId.isNotEmpty) {
-      final result =
-          await SheetsService.instance.appendShift(shift, sheetId);
-      sheetNote = switch (result) {
-        SheetsResult.success => ' · Synced to Sheets ✓',
-        SheetsResult.notSignedIn => ' · Sign in to sync',
-        SheetsResult.notFound => ' · Spreadsheet not found',
-        SheetsResult.forbidden => ' · No access to spreadsheet',
-        SheetsResult.error => ' · Sheets sync failed',
-      };
-    }
-
     if (!mounted) return;
-    setState(() => _saving = false);
+    setState(() {
+      _busy = false;
+      _shiftActive = false;
+      _activeTripId = '';
+      _activeDate = '';
+      _activeStartTime = '';
+      _activeStartOdo = 0;
+      _odoCtrl.clear();
+    });
 
+    _snack('Shift ended — $distanceKms km logged!');
+  }
+
+  void _snack(String msg, {bool isError = false}) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Shift saved$sheetNote'),
-        duration: const Duration(seconds: 3),
+        content: Text(msg),
+        backgroundColor:
+            isError ? Theme.of(context).colorScheme.error : null,
+        duration: const Duration(seconds: 4),
       ),
     );
-
-    _reset();
   }
 
-  Future<void> _reset() async {
-    final lastDest = await SettingsService.instance.getLastDestination();
-    _formKey.currentState?.reset();
-    _startOdoCtrl.clear();
-    _endOdoCtrl.clear();
-    _purposeCtrl.text = 'Food Delivery Shift';
-    _destCtrl.text = lastDest;
-    setState(() {
-      _date = DateTime.now();
-      _startTime = TimeOfDay.now();
-      _endTime = TimeOfDay.now();
-      _distance = null;
-    });
-  }
+  static String _sheetsError(SheetsResult r) => switch (r) {
+        SheetsResult.notSignedIn => 'Sign in to Google in Settings.',
+        SheetsResult.notFound =>
+          'Spreadsheet not found — check the ID in Settings.',
+        SheetsResult.forbidden =>
+          'No access to spreadsheet — check sharing permissions.',
+        SheetsResult.error =>
+          'Sheets sync failed — check your internet connection.',
+        SheetsResult.success => '',
+      };
+
+  static DateTime _localNow(int offsetMinutes) =>
+      DateTime.now().toUtc().add(Duration(minutes: offsetMinutes));
 
   static String _timestampWithOffset(int offsetMinutes) {
     final utc = DateTime.now().toUtc();
@@ -173,257 +245,225 @@ class _LogShiftScreenState extends State<LogShiftScreen> {
     return '$dt$sign$hh:$mm';
   }
 
+  static String _isoDate(DateTime d) =>
+      '${d.year}-${_p(d.month)}-${_p(d.day)}';
+
+  static String _hhmm(DateTime d) => '${_p(d.hour)}:${_p(d.minute)}';
+
+  static String _p(int n) => n.toString().padLeft(2, '0');
+
+  static String _fmtNum(int n) => n.toString().replaceAllMapped(
+      RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]},');
+
   @override
   Widget build(BuildContext context) {
+    final isEnd = _shiftActive;
+
     return Scaffold(
       appBar: AppBar(title: const Text('Log Shift')),
       body: SafeArea(
-        child: Form(
-          key: _formKey,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _label('Date & Time'),
-                const SizedBox(height: 8),
-                _TapField(
-                  label: 'Date',
-                  value: _displayDate(_date),
-                  icon: Icons.calendar_today_rounded,
-                  onTap: _pickDate,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // ── Status card ───────────────────────────────────────────────
+              _StatusCard(
+                active: isEnd,
+                date: _activeDate,
+                startTime: _activeStartTime,
+                startOdo: _activeStartOdo,
+              ),
+              const SizedBox(height: 24),
+
+              // ── Odometer field ────────────────────────────────────────────
+              const Text(
+                'ODOMETER',
+                style: TextStyle(
+                  color: Color(0xFF6B7280),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.2,
                 ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _TapField(
-                        label: 'Start Time',
-                        value: _hhmm(_startTime),
-                        icon: Icons.schedule_rounded,
-                        onTap: () => _pickTime(true),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _TapField(
-                        label: 'End Time',
-                        value: _hhmm(_endTime),
-                        icon: Icons.schedule_rounded,
-                        onTap: () => _pickTime(false),
-                      ),
-                    ),
-                  ],
+              ),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: _odoCtrl,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: InputDecoration(
+                  labelText: isEnd ? 'End (km)' : 'Start (km)',
                 ),
-                const SizedBox(height: 24),
-                _label('Odometer'),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: _startOdoCtrl,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly
-                        ],
-                        decoration:
-                            const InputDecoration(labelText: 'Start (km)'),
-                        validator: (v) {
-                          if (v == null || v.trim().isEmpty) {
-                            return 'Required';
-                          }
-                          return null;
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextFormField(
-                        controller: _endOdoCtrl,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly
-                        ],
-                        decoration:
-                            const InputDecoration(labelText: 'End (km)'),
-                        validator: (v) {
-                          if (v == null || v.trim().isEmpty) {
-                            return 'Required';
-                          }
-                          return null;
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                _DistanceBadge(distance: _distance),
-                const SizedBox(height: 24),
-                _label('Details'),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: _purposeCtrl,
-                  decoration: const InputDecoration(labelText: 'Purpose'),
-                  validator: (v) =>
-                      (v == null || v.trim().isEmpty) ? 'Required' : null,
-                ),
-                const SizedBox(height: 10),
-                TextFormField(
-                  controller: _destCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Area / Destination',
-                    hintText: 'e.g. Downtown Toronto, North York',
-                  ),
-                  validator: (v) =>
-                      (v == null || v.trim().isEmpty) ? 'Required' : null,
-                ),
-                const SizedBox(height: 28),
-                ElevatedButton(
-                  onPressed: _saving ? null : _save,
-                  child: _saving
-                      ? const SizedBox(
-                          height: 20,
-                          width: 20,
-                          child: CircularProgressIndicator(
-                              strokeWidth: 2, color: Colors.white),
-                        )
-                      : const Text('Save Shift'),
-                ),
-                const SizedBox(height: 20),
-              ],
-            ),
+                autofocus: true,
+              ),
+              const SizedBox(height: 28),
+
+              // ── Action button ─────────────────────────────────────────────
+              ElevatedButton(
+                style: isEnd
+                    ? ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFDC2626),
+                        foregroundColor: Colors.white,
+                      )
+                    : null,
+                onPressed: _busy
+                    ? null
+                    : (isEnd ? _endShift : _startShift),
+                child: _busy
+                    ? const SizedBox(
+                        height: 20,
+                        width: 20,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white),
+                      )
+                    : Text(isEnd ? 'End Shift' : 'Start Shift'),
+              ),
+
+              const SizedBox(height: 20),
+            ],
           ),
         ),
       ),
     );
   }
+}
 
-  Widget _label(String text) => Text(
-        text.toUpperCase(),
-        style: const TextStyle(
-          color: Color(0xFF6B7280),
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 1.2,
+// ── Status card ───────────────────────────────────────────────────────────────
+
+class _StatusCard extends StatelessWidget {
+  final bool active;
+  final String date;
+  final String startTime;
+  final int startOdo;
+
+  const _StatusCard({
+    required this.active,
+    required this.date,
+    required this.startTime,
+    required this.startOdo,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (!active) {
+      return Card(
+        color: const Color(0xFF1A1D2E),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0D2818),
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: const Icon(Icons.directions_car_outlined,
+                    color: Color(0xFF22C55E), size: 22),
+              ),
+              const SizedBox(width: 16),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Ready to start',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600)),
+                    SizedBox(height: 4),
+                    Text('Enter your odometer reading and tap Start Shift.',
+                        style: TextStyle(
+                            color: Color(0xFF6B7280),
+                            fontSize: 12,
+                            height: 1.4)),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       );
+    }
 
-  static String _isoDate(DateTime d) =>
-      '${d.year}-${_p(d.month)}-${_p(d.day)}';
+    final displayDate =
+        date.isNotEmpty ? _displayDate(date) : '—';
 
-  static String _hhmm(TimeOfDay t) => '${_p(t.hour)}:${_p(t.minute)}';
+    return Card(
+      color: const Color(0xFF2D1515),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: const Color(0xFF450A0A),
+                borderRadius: BorderRadius.circular(22),
+              ),
+              child: const Icon(Icons.timer_outlined,
+                  color: Color(0xFFEF4444), size: 22),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Shift in progress',
+                      style: TextStyle(
+                          color: Color(0xFFEF4444),
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 6),
+                  _InfoRow(
+                      label: 'Started',
+                      value: '$displayDate at $startTime'),
+                  const SizedBox(height: 2),
+                  _InfoRow(
+                      label: 'Start odo',
+                      value: '${_fmtNum(startOdo)} km'),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
-  static String _p(int n) => n.toString().padLeft(2, '0');
-
-  static String _displayDate(DateTime d) {
+  static String _displayDate(String isoDate) {
+    final d = DateTime.parse(isoDate);
     const months = [
       'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
       'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
     ];
     return '${months[d.month - 1]} ${d.day}, ${d.year}';
   }
+
+  static String _fmtNum(int n) => n.toString().replaceAllMapped(
+      RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]},');
 }
 
-class _TapField extends StatelessWidget {
+class _InfoRow extends StatelessWidget {
   final String label;
   final String value;
-  final IconData icon;
-  final VoidCallback onTap;
-
-  const _TapField({
-    required this.label,
-    required this.value,
-    required this.icon,
-    required this.onTap,
-  });
+  const _InfoRow({required this.label, required this.value});
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        decoration: BoxDecoration(
-          color: colors.surface,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: const Color(0xFF2D3252)),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label,
-                      style: const TextStyle(
-                          color: Color(0xFF9CA3AF), fontSize: 12)),
-                  const SizedBox(height: 2),
-                  Text(value,
-                      style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w500)),
-                ],
-              ),
-            ),
-            Icon(icon, color: colors.primary, size: 18),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _DistanceBadge extends StatelessWidget {
-  final int? distance;
-  const _DistanceBadge({required this.distance});
-
-  @override
-  Widget build(BuildContext context) {
-    final isValid = distance != null && distance! > 0;
-    final isInvalid = distance != null && distance! <= 0;
-
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 200),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      decoration: BoxDecoration(
-        color: isValid
-            ? const Color(0xFF0D2818)
-            : isInvalid
-                ? const Color(0xFF2D1515)
-                : const Color(0xFF1A1D2E),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isValid
-              ? const Color(0xFF22C55E)
-              : isInvalid
-                  ? const Color(0xFFEF4444)
-                  : const Color(0xFF2D3252),
-        ),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          const Text('Distance',
-              style: TextStyle(color: Color(0xFF9CA3AF), fontSize: 14)),
-          if (distance == null)
-            const Text('— km',
-                style: TextStyle(color: Color(0xFF4B5563), fontSize: 14))
-          else if (isInvalid)
-            const Text('End must be greater than start',
-                style: TextStyle(color: Color(0xFFEF4444), fontSize: 13))
-          else
-            Text(
-              '$distance km',
-              style: const TextStyle(
-                  color: Color(0xFF22C55E),
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold),
-            ),
-        ],
-      ),
+    return Row(
+      children: [
+        Text('$label: ',
+            style: const TextStyle(
+                color: Color(0xFF9CA3AF), fontSize: 12)),
+        Text(value,
+            style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.w500)),
+      ],
     );
   }
 }

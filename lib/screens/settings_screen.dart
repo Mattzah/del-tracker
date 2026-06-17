@@ -37,6 +37,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _jan1Ctrl = TextEditingController();
   final _dec31Ctrl = TextEditingController();
   final _sheetIdCtrl = TextEditingController();
+  final _purposeCtrl = TextEditingController();
+  final _destCtrl = TextEditingController();
   final _odoFormKey = GlobalKey<FormState>();
 
   StreamSubscription<dynamic>? _authSub;
@@ -44,6 +46,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _tzLabel = 'PDT';
   bool _savingOdo = false;
   bool _savingSheet = false;
+  bool _savingDefaults = false;
   bool _signedIn = false;
   String? _userEmail;
 
@@ -75,6 +78,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _jan1Ctrl.dispose();
     _dec31Ctrl.dispose();
     _sheetIdCtrl.dispose();
+    _purposeCtrl.dispose();
+    _destCtrl.dispose();
     super.dispose();
   }
 
@@ -85,6 +90,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final sheetId = await s.getSpreadsheetId();
     final annual = await s.getTotalAnnualKms();
     final tzLabel = await s.getTimezoneLabel();
+    final purpose = await s.getPurpose();
+    final dest = await s.getLastDestination();
 
     if (!mounted) return;
     setState(() {
@@ -93,6 +100,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _sheetIdCtrl.text = sheetId ?? '';
       _annualKms = annual;
       _tzLabel = tzLabel;
+      _purposeCtrl.text = purpose;
+      _destCtrl.text = dest;
     });
   }
 
@@ -133,6 +142,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!mounted) return;
     setState(() => _savingSheet = false);
     _snack('Spreadsheet ID saved.');
+  }
+
+  Future<void> _saveDefaults() async {
+    setState(() => _savingDefaults = true);
+    await SettingsService.instance.setPurpose(_purposeCtrl.text.trim());
+    await SettingsService.instance.setLastDestination(_destCtrl.text.trim());
+    if (!mounted) return;
+    setState(() => _savingDefaults = false);
+    _snack('Shift defaults saved.');
   }
 
   Future<void> _signIn() async {
@@ -195,6 +213,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             children: [
               _buildTimezoneSection(),
               const SizedBox(height: 28),
+              _buildShiftDefaultsSection(),
+              const SizedBox(height: 28),
               _buildOdometerSection(),
               const SizedBox(height: 28),
               _buildSheetsSection(),
@@ -243,6 +263,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 .setTimezone(opt.label, opt.offsetMinutes);
             if (mounted) setState(() => _tzLabel = opt.label);
           },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildShiftDefaultsSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionTitle('Shift Defaults', Icons.tune_rounded),
+        const SizedBox(height: 6),
+        const Text(
+          'Purpose and area used for every shift. Update here when your work area changes.',
+          style: TextStyle(
+              color: Color(0xFF6B7280), fontSize: 12, height: 1.5),
+        ),
+        const SizedBox(height: 16),
+        TextFormField(
+          controller: _purposeCtrl,
+          decoration: const InputDecoration(labelText: 'Purpose'),
+        ),
+        const SizedBox(height: 10),
+        TextFormField(
+          controller: _destCtrl,
+          decoration: const InputDecoration(
+            labelText: 'Area / Destination',
+            hintText: 'e.g. Victoria BC Downtown & Suburban Core',
+          ),
+        ),
+        const SizedBox(height: 12),
+        ElevatedButton(
+          onPressed: _savingDefaults ? null : _saveDefaults,
+          child: _savingDefaults
+              ? const _Spinner()
+              : const Text('Save Shift Defaults'),
         ),
       ],
     );

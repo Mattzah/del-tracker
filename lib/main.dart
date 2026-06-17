@@ -4,9 +4,8 @@ import 'app_state.dart';
 import 'database/database_helper.dart';
 import 'services/settings_service.dart';
 import 'services/sheets_service.dart';
-import 'screens/home_screen.dart';
 import 'screens/log_shift_screen.dart';
-import 'screens/history_screen.dart';
+import 'screens/analytics_screen.dart';
 import 'screens/settings_screen.dart';
 
 void main() {
@@ -203,9 +202,8 @@ class _ShellState extends State<_Shell> {
   }
 
   static const _screens = [
-    HomeScreen(),
     LogShiftScreen(),
-    HistoryScreen(),
+    AnalyticsScreen(),
     SettingsScreen(),
   ];
 
@@ -218,16 +216,12 @@ class _ShellState extends State<_Shell> {
         onTap: (i) => setState(() => _index = i),
         items: const [
           BottomNavigationBarItem(
-            icon: Icon(Icons.dashboard_rounded),
-            label: 'Dashboard',
-          ),
-          BottomNavigationBarItem(
             icon: Icon(Icons.add_circle_outline_rounded),
             label: 'Log Shift',
           ),
           BottomNavigationBarItem(
-            icon: Icon(Icons.history_rounded),
-            label: 'History',
+            icon: Icon(Icons.bar_chart_rounded),
+            label: 'Analytics',
           ),
           BottomNavigationBarItem(
             icon: Icon(Icons.settings_rounded),

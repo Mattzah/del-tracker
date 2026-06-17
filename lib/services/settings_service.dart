@@ -45,4 +45,41 @@ class SettingsService {
       'Victoria BC Downtown & Suburban Core';
   Future<void> setLastDestination(String v) async =>
       (await _p).setString('last_dest', v);
+
+  // Shift default purpose
+  Future<String> getPurpose() async =>
+      (await _p).getString('purpose') ?? 'Food Delivery Shift';
+  Future<void> setPurpose(String v) async =>
+      (await _p).setString('purpose', v);
+
+  // Active in-progress shift (cleared on End Shift)
+  Future<String?> getActiveTripId() async =>
+      (await _p).getString('active_trip_id');
+  Future<String?> getActiveDate() async =>
+      (await _p).getString('active_date');
+  Future<String?> getActiveStartTime() async =>
+      (await _p).getString('active_start_time');
+  Future<int?> getActiveStartOdometer() async =>
+      (await _p).getInt('active_start_odo');
+
+  Future<void> saveActiveShift({
+    required String tripId,
+    required String date,
+    required String startTime,
+    required int startOdometer,
+  }) async {
+    final p = await _p;
+    await p.setString('active_trip_id', tripId);
+    await p.setString('active_date', date);
+    await p.setString('active_start_time', startTime);
+    await p.setInt('active_start_odo', startOdometer);
+  }
+
+  Future<void> clearActiveShift() async {
+    final p = await _p;
+    await p.remove('active_trip_id');
+    await p.remove('active_date');
+    await p.remove('active_start_time');
+    await p.remove('active_start_odo');
+  }
 }
